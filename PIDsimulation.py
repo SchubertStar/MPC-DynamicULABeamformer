@@ -2,8 +2,9 @@
 
 import numpy as np
 import matplotlib.pyplot as plt
-from model import ULAModel
-from controllers import PIDController
+
+from models import *
+from controllers import *
 from utils import *
 
 # SUMMARY: Simulates a dynamic near-field acoustic tracking scenario. 
@@ -11,12 +12,13 @@ from utils import *
 # Target Pressure, Spatial Error, and Peak Side-Lobe Level (PSLL).
 
 # --- Simulation Setup ---
-dt = 0.01
-time_steps = int(10 / dt) 
-t_vec = np.linspace(0, 10, time_steps)
+dt = 0.1
+time_end = 20
+time_steps = int(time_end / dt) 
+t_vec = np.linspace(0, time_end, time_steps)
 
 # Hardware & Acoustic Parameters
-msr = 10.0 
+msr = 2.0 
 N_elements = 256
 spacing = 0.0004  
 frequency = 40000.0  
@@ -28,13 +30,15 @@ ula_y = np.zeros_like(ula_x)
 
 # Controller Init
 Kp, Ki, Kd = 8.0, 0.5, 3.0
-model = ULAModel(dt)
+
+# Model and Controller Initialization
+model = ULAModeld(dt)
 controller = PIDController(msr, Kp, Ki, Kd, dt)
 
 # Dynamic Target Trajectory (Figure-8 pattern)
 target_pos = np.array([1.5, 2.5]) # Initial target position (can be static or dynamic)
 
-speed = 10.0  # Speed of the target's movement
+speed = 1  # Speed of the target's movement
 target_trajectory = np.array([
     [target_pos[0] + 0.5 * np.sin(speed * np.pi * t / 10), target_pos[1] + 0.3 * np.cos(speed * np.pi * t / 10)] 
     for t in t_vec
@@ -43,14 +47,14 @@ target_trajectory = np.array([
 # Spatial Grid Setup (for metric evaluation)
 grid_res = 120
 grid_x = np.linspace(-2.5, 2.5, grid_res)
-grid_y = np.linspace(0.05, 3.5, grid_res)
+grid_y = np.linspace(0.05, 5.05, grid_res)
 X, Y = np.meshgrid(grid_x, grid_y)
 R = np.sqrt((X[np.newaxis, :, :] - ula_x[:, np.newaxis, np.newaxis])**2 + 
             (Y[np.newaxis, :, :] - ula_y[:, np.newaxis, np.newaxis])**2)
 
 # Data logging
-x_history = np.zeros((time_steps, 4))
-u_history = np.zeros((time_steps, 2))
+x_history = np.zeros((time_steps, 4)) # [px, vx, py, vy]
+u_history = np.zeros((time_steps, 2)) # [ux, uy]
 target_pressure_hist = np.zeros(time_steps)
 psll_hist = np.zeros(time_steps)
 spatial_error_hist = np.zeros(time_steps)
@@ -97,6 +101,8 @@ axs[1].grid(True)
 # Plot 3: Control Input / Slew Rate Saturation
 axs[2].plot(t_vec, u_history[:, 0], label='ux (Cmd Accel)')
 axs[2].plot(t_vec, u_history[:, 1], label='uy (Cmd Accel)')
+axs[2].axhline(msr, color='red', linestyle='--', alpha=0.5, label='Constraint')
+axs[2].axhline(-msr, color='red', linestyle='--', alpha=0.5)
 axs[2].set_ylabel('Acceleration (m/s²)')
 axs[2].set_xlabel('Time (s)')
 axs[2].set_title('Control Effort & Slew Rate Saturation')
@@ -132,8 +138,9 @@ import matplotlib.animation as animation
 %matplotlib widget
 import numpy as np
 
-from model import ULAModel
-from controllers import PIDController
+from models import *
+from controllers import *
+from utils import *
 
 frames = 150
 
