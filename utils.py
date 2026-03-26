@@ -1,6 +1,3 @@
-from mimetypes import init
-from pyclbr import Class
-
 import numpy as np
 
 
@@ -57,90 +54,98 @@ class TrajectoryGenerator:
         self.t_vec = t_vec
         self.xpos, self.ypos = initpos[0], initpos[1]
 
-    def generate_linear(self, speed=[0.1, 0.1]):
-        return np.array(
-            [[self.xpos + speed[0] * t, self.ypos + speed[1] * t] for t in self.t_vec]
+    def _elapsed_time(self):
+        return np.asarray(self.t_vec, dtype=float) - float(self.t_vec[0])
+
+    def _sample_distances(self, total_length, speed_mps):
+        return np.clip(speed_mps * self._elapsed_time(), 0.0, total_length)
+
+    def _resample_polyline(self, points, speed_mps):
+        points = np.asarray(points, dtype=float)
+
+        segment_vectors = np.diff(points, axis=0)
+        segment_lengths = np.linalg.norm(segment_vectors, axis=1)
+        cumulative = np.concatenate(([0.0], np.cumsum(segment_lengths)))
+        total_length = cumulative[-1]
+
+        sample_dist = self._sample_distances(total_length, speed_mps)
+
+        x_interp = np.interp(sample_dist, cumulative, points[:, 0])
+        y_interp = np.interp(sample_dist, cumulative, points[:, 1])
+        return np.column_stack((x_interp, y_interp))
+
+    def generate_linear(self, speed_mps=0.1, direction=(1.0, 0.0), scale=1.0):
+        """Generate straight-line trajectory at constant physical speed."""
+        elapsed = self._elapsed_time()
+
+        speed_mps = float(speed_mps)
+        scale = float(scale)
+        base = np.array([self.xpos, self.ypos], dtype=float)
+        direction = np.asarray(direction, dtype=float).reshape(2)
+        norm = np.linalg.norm(direction)
+        if norm <= 1e-12:
+            raise ValueError("direction must be non-zero")
+
+        unit_dir = direction / norm
+        distance = speed_mps * elapsed
+        displacement = (distance[:, np.newaxis] * unit_dir) * scale
+
+        x = base[0] + displacement[:, 0]
+        y = base[1] + displacement[:, 1]
+        return np.column_stack((x, y))
+
+    def generate_circular(
+        self,
+        speed_mps=0.1,
+        radius=0.5,
+        scale=1.0,
+        phase0=0.0,
+        clockwise=False,
+    ):
+        """Generate circular trajectory at constant tangential speed."""
+        speed_mps = float(speed_mps)
+        radius = float(radius)
+        scale = float(scale)
+        radius_eff = radius * scale
+        base = np.array([self.xpos, self.ypos], dtype=float)
+
+        elapsed = self._elapsed_time()
+        sign = -1.0 if clockwise else 1.0
+        omega = sign * speed_mps / radius_eff
+
+        theta = float(phase0) + omega * elapsed
+        x = base[0] + radius_eff * np.cos(theta)
+        y = base[1] + radius_eff * np.sin(theta)
+        return np.column_stack((x, y))
+
+    def generate_figure_eight(self, speed_mps=0.1, radius=0.5, scale=1.0):
+        """Generate figure-eight trajectory with arc-length speed control."""
+        speed_mps = float(speed_mps)
+        radius = float(radius)
+        scale = float(scale)
+        base = np.array([self.xpos, self.ypos], dtype=float)
+        radius_eff = radius * scale
+
+        # Dense polyline for one full figure-eight loop, then resample by arc length.
+        theta = np.linspace(0.0, 4.0 * np.pi, 4001)
+        points = np.column_stack(
+            (
+                base[0] + radius_eff * np.sin(theta),
+                base[1] + radius_eff * np.sin(0.5 * theta),
+            )
         )
+        return self._resample_polyline(points, speed_mps=speed_mps)
 
-    def generate_circular(self, radius=0.5, speed=1):
-        return np.array(
-            [
-                [
-                    self.xpos + radius * np.cos(speed * np.pi * t / 10),
-                    self.ypos + radius * np.sin(speed * np.pi * t / 10),
-                ]
-                for t in self.t_vec
-            ]
-        )
+    def generate_mpc_text_trajectory(self, speed_mps=0.1, scale=1.0):
+        """Generate a continuous trajectory spelling 'MPC'."""
 
-    def generate_square(self, side_length=1.0, speed=1):
-        half_side = side_length / 2
-        corners = np.array(
-            [
-                [self.xpos - half_side, self.ypos - half_side],
-                [self.xpos + half_side, self.ypos - half_side],
-                [self.xpos + half_side, self.ypos + half_side],
-                [self.xpos - half_side, self.ypos + half_side],
-            ]
-        )
+        speed_mps = float(speed_mps)
+        scale = float(scale)
+        base = np.array([self.xpos, self.ypos], dtype=float)
 
-        if len(self.t_vec) == 0:
-            return np.empty((0, 2))
-        if len(self.t_vec) == 1:
-            return corners[[0]]
-
-        t_min, t_max = self.t_vec[0], self.t_vec[-1]
-        if t_max == t_min:
-            phase = np.zeros(len(self.t_vec))
-        else:
-            phase = (speed * (self.t_vec - t_min) / (t_max - t_min)) % 1.0
-
-        perimeter = 4 * side_length
-        distance = phase * perimeter
-        segment_idx = np.floor(distance / side_length).astype(int)
-        segment_idx = np.clip(segment_idx, 0, 3)
-        local_u = (distance - segment_idx * side_length) / side_length
-
-        next_idx = (segment_idx + 1) % 4
-        start = corners[segment_idx]
-        end = corners[next_idx]
-
-        return start + (end - start) * local_u[:, np.newaxis]
-
-    def generate_figure_eight(self, radius=0.5, speed=1):
-        return np.array(
-            [
-                [
-                    self.xpos + radius * np.sin(speed * np.pi * t / 10),
-                    self.ypos + radius * np.sin(speed * np.pi * t / 20),
-                ]
-                for t in self.t_vec
-            ]
-        )
-
-    def generate_random_walk(self, step_size=0.05):
-        trajectory = []
-        current_pos = np.array([self.xpos, self.ypos])
-        for t in self.t_vec:
-            step = np.random.uniform(-step_size, step_size, size=2)
-            current_pos += step
-            trajectory.append(current_pos.copy())
-        return np.array(trajectory)
-
-    def generate_mpc_text_trajectory(self, scale=1.0, num_points=None):
-        """Generate a continuous trajectory spelling 'MPC'.
-
-        Parameters
-        ----------
-        scale : float
-            Uniform scale applied to the letter templates.
-        num_points : int or None
-            Total number of output samples along the path. If None, uses
-            len(self.t_vec) so it naturally matches simulation time steps.
-        """
         letters = []
-        x_offset = self.xpos  # Start from initial x position
-        y_offset = self.ypos  # Start from initial y position
+        x_offset = base[0]
+        y_offset = base[1]
 
         # Letter 'M'
         m_points = np.array([[0, 0], [0, 1], [0.5, 0.5], [1, 1], [1, 0]])
@@ -167,23 +172,10 @@ class TrajectoryGenerator:
 
         control_points = np.concatenate(letters, axis=0)
 
-        if num_points is None:
-            num_points = len(self.t_vec)
-        num_points = int(max(2, num_points))
-
-        segment_vectors = np.diff(control_points, axis=0)
-        segment_lengths = np.linalg.norm(segment_vectors, axis=1)
-        cumulative = np.concatenate(([0.0], np.cumsum(segment_lengths)))
-        total_length = cumulative[-1]
-
-        if total_length < 1e-12:
-            return np.repeat(control_points[[0]], num_points, axis=0)
-
-        sample_dist = np.linspace(0.0, total_length, num_points)
-        x_interp = np.interp(sample_dist, cumulative, control_points[:, 0])
-        y_interp = np.interp(sample_dist, cumulative, control_points[:, 1])
-
-        return np.column_stack((x_interp, y_interp))
+        return self._resample_polyline(
+            control_points,
+            speed_mps=speed_mps,
+        )
 
     def add_randomness(self, trajectory, noise_std=0.05):
         noise = np.random.normal(0, noise_std, trajectory.shape)

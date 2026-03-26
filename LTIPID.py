@@ -61,7 +61,7 @@ spatial_error_hist = np.zeros(time_steps)
 
 # --- Execution Loop ---
 for i in range(time_steps):
-    target_pos = target_trajectory[i] # Comment for fixed target, uncomment for trajectory
+    # target_pos = target_trajectory[i] # Comment for fixed target, uncomment for trajectory
     
     u_history[i, :] = controller.compute(target_pos, model.get_position())
     current_state = model.update(u_history[i, :])
