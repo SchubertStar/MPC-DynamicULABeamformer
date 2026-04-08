@@ -1,39 +1,59 @@
 import numpy as np
-import scipy.linalg as la
+from scipy.linalg import solve_discrete_are
+
 from utilsMPC import *
 
 
 class PIDController:
+    """PID controller for phase-vector regulation with derivative low-pass filtering."""
 
-    """PID controller for target tracking."""
+    def __init__(self, max_slew_rate, Kp, Ki, Kd, dt, deriv_filter_alpha=None):
+        self.max_slew_rate = float(max_slew_rate)
+        self.Kp = float(Kp)
+        self.Ki = float(Ki)
+        self.Kd = float(Kd)
+        self.dt = float(dt)
+        self.deriv_filter_alpha = deriv_filter_alpha
 
-    def __init__(self, max_slew_rate, Kp, Ki, Kd, dt=None):
-        self.max_slew_rate = max_slew_rate
-        self.Kp = Kp
-        self.Ki = Ki
-        self.Kd = Kd
-        self.integral_err = np.zeros(2)
-        self.prev_err = np.zeros(2)
-        self.dt = dt
+        self.integral_err = None
+        self.prev_err = None
+        self.derivative_err_filt = None
 
-    def set_dt(self, dt):
-        self.dt = dt
+    def _ensure_state_shape(self, error):
+        if self.integral_err is None or self.integral_err.shape != error.shape:
+            self.integral_err = np.zeros_like(error, dtype=float)
+            self.prev_err = np.zeros_like(error, dtype=float)
+            self.derivative_err_filt = np.zeros_like(error, dtype=float)
 
-    def compute(self, target_pos, current_pos):
-        """Compute control input."""
-        if self.dt is None:
-            raise ValueError(
-                "PIDController dt is not set. Pass dt to constructor or call set_dt(dt) before compute()."
-            )
+    def set_deriv_filter_alpha(self, alpha):
+        self.deriv_filter_alpha = alpha
 
-        error = target_pos - current_pos
+    def reset(self):
+        self.integral_err = None
+        self.prev_err = None
+        self.derivative_err_filt = None
+
+    def compute(self, error):
+        """Compute a phase correction from a precomputed phase-error vector."""
+        error = np.asarray(error, dtype=float)
+        self._ensure_state_shape(error)
+
         self.integral_err += error * self.dt
         derivative_err = (error - self.prev_err) / self.dt
+
+        if self.deriv_filter_alpha is not None:
+            self.derivative_err_filt = (
+                self.deriv_filter_alpha * derivative_err
+                + (1.0 - self.deriv_filter_alpha) * self.derivative_err_filt
+            )
+            derivative_term = self.derivative_err_filt
+        else:
+            derivative_term = derivative_err
 
         u = (
             (self.Kp * error)
             + (self.Ki * self.integral_err)
-            + (self.Kd * derivative_err)
+            + (self.Kd * derivative_term)
         )
         u = np.clip(u, -self.max_slew_rate, self.max_slew_rate)
 
@@ -42,36 +62,43 @@ class PIDController:
 
 
 class MPCController:
-
     """
-    Model Predictive Controller for 2D acoustic target tracking.
-    Uses a condensed QP formulation and terminal cost computed via DARE.
+    Phase-domain MPC for ULAModel array control.
+
+    The controller predicts hardware phase states and computes absolute phase commands.
+    Constraints are supplied externally at each control step.
     """
 
-    def __init__(self, model, N, Q, R, u_max, pos_bounds, terminal_set=None):
-        self.dt = model.dt
-        self.N = N
+    def __init__(
+        self,
+        model,
+        N,
+        Q,
+        R,
+        pos_bounds=None,
+        terminal_set=None,
+        null_epsilon=5e-2,
+        soften_state_constraints=False,
+        slack_weight_linear=1e4,
+        slack_weight_quadratic=1e6,
+    ):
+        self.model = model
+        self.dt = float(model.dt)
+        self.N = int(N)
         self.Ad = model.Ad
         self.Bd = model.Bd
-        
-        self.Q = Q
-        self.R = R
-        
-        # Compute terminal cost P via Discrete Algebraic Riccati Equation (DARE)
-        # Guarantees nominal stability for the unconstrained infinite-horizon problem
-        self.P = la.solve_discrete_are(self.Ad, self.Bd, self.Q, self.R)
-        
-        # Input Constraints (Slew Rate / Acceleration limit)
-        self.u_lb = -np.ones(2) * u_max
-        self.u_ub =  np.ones(2) * u_max
-        
-        # State Constraints (Spatial bounding box: [px_min, px_max, py_min, py_max])
-        # Mapping matrix D picks out the position states px and py
-        self.D = np.array([[1, 0, 0, 0], 
-                           [0, 0, 1, 0]])
-        
-        self.c_lb = np.array([pos_bounds[0], pos_bounds[2]]) 
-        self.c_ub = np.array([pos_bounds[1], pos_bounds[3]]) 
+        self.dim_x = self.Ad.shape[0]
+
+        self.Q = np.asarray(Q, dtype=float)
+        self.R = np.asarray(R, dtype=float)
+        # Terminal cost for stable unconstrained linear dynamics.
+        self.P = solve_discrete_are(self.Ad, self.Bd, self.Q, self.R)
+
+        self.null_epsilon = float(null_epsilon)
+        self.pos_bounds = pos_bounds  # kept for API compatibility
+        self.soften_state_constraints = bool(soften_state_constraints)
+        self.slack_weight_linear = float(slack_weight_linear)
+        self.slack_weight_quadratic = float(slack_weight_quadratic)
 
         self.G_term = None
         self.g_term = None
@@ -83,82 +110,263 @@ class MPCController:
         G_term = np.asarray(G_term, dtype=float)
         g_term = np.asarray(g_term, dtype=float).reshape(-1)
 
-        if G_term.ndim != 2:
-            raise ValueError("G_term must be a 2D array")
-        if G_term.shape[1] != self.Ad.shape[0]:
-            raise ValueError("G_term must have one column per state")
-        if G_term.shape[0] != g_term.shape[0]:
-            raise ValueError("G_term and g_term must have the same number of rows")
-
         self.G_term = G_term
         self.g_term = g_term
 
-    def compute(self, target, current_state):
+    def compute(
+        self,
+        target,
+        current_state=None,
+        keepout_center=None,
+        null_epsilon=None,
+        msr_bounds=None,
+        acoustic_constraints=None,
+        soften_state_constraints=None,
+        slack_weight_linear=None,
+        slack_weight_quadratic=None,
+    ):
         """
-        Computes the optimal acceleration by formulating a regulation problem 
-        around the target position.
+        Compute the next absolute phase command for ULAModel.
+
+        Args:
+            target: Current target position (2,), usually from Kalman estimate.
+            current_state: Optional phase state override. Defaults to model.x.
+            keepout_center: Optional obstacle point (px, py) to auto-generate acoustic null constraints.
+            null_epsilon: Optional keep-out bound override.
+            msr_bounds: Optional tuple (u_lb_tilde, u_ub_tilde) from gen_msr_constraints.
+            acoustic_constraints: Optional tuple (D, c_lb, c_ub) from gen_acoustic_null_state_constraint.
+            soften_state_constraints: Optional override to enable/disable soft state constraints.
+            slack_weight_linear: Optional override for linear slack penalty.
+            slack_weight_quadratic: Optional override for quadratic slack penalty.
+
+        Returns:
+            np.ndarray: Absolute phase command vector u(k), shape (N_elements,).
         """
-        # Formulate tracking as a regulation problem to the origin (error state)
-        x_ref_first = np.array([target[0, 0], 0.0, target[0, 1], 0.0])
-        x0_err = current_state - x_ref_first
+        x_abs = (
+            self.model.x
+            if current_state is None
+            else np.asarray(current_state, dtype=float)
+        )
+        x_abs = x_abs.reshape(self.dim_x)
 
-        x_ref_seq_abs = np.zeros((self.N + 1, 4))
-        x_ref_seq_abs[0, :] = x_ref_first
-        x_ref_seq_abs[1:, 0] = target[:, 0]
-        x_ref_seq_abs[1:, 2] = target[:, 1]
+        target = np.asarray(target, dtype=float)
+        if target.ndim == 2:
+            target = target[0, :]
+        if target.shape != (2,):
+            raise ValueError("target must be shape (2,)")
 
-        x_ref_seq_err = x_ref_seq_abs - x_ref_first
+        x_ref0 = self.model.compute_nearfield_reference(px=target[0], py=target[1])
 
-        c_lb_err = self.c_lb - target[0, :]
-        c_ub_err = self.c_ub - target[0, :]
+        # Error-state formulation around the first horizon reference.
+        # e(k) = x(k) - x_ref0, v(k) = u(k) - x_ref0
+        x0_err = x_abs - x_ref0
+        x_ref_seq_err = np.zeros((self.N + 1) * self.dim_x)
+
+        # Input constraints from shifted MSR bounds.
+        if msr_bounds is None:
+            raise ValueError(
+                "msr_bounds must be provided as (u_lb_tilde, u_ub_tilde)."
+            )
+
+        u_lb_tilde, u_ub_tilde = msr_bounds
+        u_lb_tilde = np.asarray(u_lb_tilde, dtype=float).reshape(self.dim_x)
+        u_ub_tilde = np.asarray(u_ub_tilde, dtype=float).reshape(self.dim_x)
+
+        if np.any(u_lb_tilde > u_ub_tilde):
+            raise ValueError("Inconsistent msr_bounds: some u_lb_tilde > u_ub_tilde")
+
+        D = None
+        c_lb_err = None
+        c_ub_err = None
+
+        # State constraints from acoustic null linearization.
+        if acoustic_constraints is not None:
+            D, c_lb_abs, c_ub_abs = acoustic_constraints
+            D = np.asarray(D, dtype=float)
+            c_lb_abs = np.asarray(c_lb_abs, dtype=float).reshape(-1)
+            c_ub_abs = np.asarray(c_ub_abs, dtype=float).reshape(-1)
+            c_lb_err = c_lb_abs - D @ x_ref0
+            c_ub_err = c_ub_abs - D @ x_ref0
+        elif keepout_center is not None:
+            keepout_center = np.asarray(keepout_center, dtype=float).reshape(2)
+            eps = self.null_epsilon if null_epsilon is None else float(null_epsilon)
+            D, c_lb_abs, c_ub_abs = gen_acoustic_null_state_constraint(
+                x_ref=x_ref0,
+                px_int=keepout_center[0],
+                py_int=keepout_center[1],
+                ula_x=self.model.ula_x,
+                ula_y=self.model.ula_y,
+                wavelength=self.model.wavelength,
+                epsilon_thresh=eps,
+            )
+            c_lb_err = c_lb_abs - D @ x_ref0
+            c_ub_err = c_ub_abs - D @ x_ref0
 
         terminal_G = None
         terminal_g = None
         if self.G_term is not None and self.g_term is not None:
-            # Convert absolute terminal set to error coordinates around x_ref_first.
             terminal_G = self.G_term
-            terminal_g = self.g_term - self.G_term @ x_ref_first
+            terminal_g = self.g_term - self.G_term @ x_ref0
 
-        x_bar, u_bar = solve_condensed_mpc(
-            x0=x0_err, A=self.Ad, B=self.Bd,
-            Q=self.Q, R=self.R, P=self.P, N=self.N,
-            u_lb=self.u_lb, u_ub=self.u_ub,
-            x_ref_seq=x_ref_seq_err,
-            D=self.D, c_lb=c_lb_err, c_ub=c_ub_err,
-            terminal_G=terminal_G, terminal_g=terminal_g,
+        soft_state = (
+            self.soften_state_constraints
+            if soften_state_constraints is None
+            else bool(soften_state_constraints)
         )
-        
-        # Extract the first control move (Fallback to 0 if solver fails)
-        if u_bar is not None:
-            return u_bar[0, :]
-        else:
-            print("Warning: QP Solver failed/infeasible.")
-            return np.zeros(2)
+        slack_lin = (
+            self.slack_weight_linear
+            if slack_weight_linear is None
+            else float(slack_weight_linear)
+        )
+        slack_quad = (
+            self.slack_weight_quadratic
+            if slack_weight_quadratic is None
+            else float(slack_weight_quadratic)
+        )
+
+        _, u_bar_err = solve_condensed_mpc(
+            x0=x0_err,
+            A=self.Ad,
+            B=self.Bd,
+            Q=self.Q,
+            R=self.R,
+            P=self.P,
+            N=self.N,
+            u_lb=u_lb_tilde,
+            u_ub=u_ub_tilde,
+            x_ref_seq=x_ref_seq_err,
+            D=D,
+            c_lb=c_lb_err,
+            c_ub=c_ub_err,
+            terminal_G=terminal_G,
+            terminal_g=terminal_g,
+            soften_state_constraints=soft_state,
+            slack_weight_linear=slack_lin,
+            slack_weight_quadratic=slack_quad,
+        )
+
+        if u_bar_err is None:
+            # Diagnose likely source of infeasibility by progressively relaxing constraints.
+            _, u_no_acoustic = solve_condensed_mpc(
+                x0=x0_err,
+                A=self.Ad,
+                B=self.Bd,
+                Q=self.Q,
+                R=self.R,
+                P=self.P,
+                N=self.N,
+                u_lb=u_lb_tilde,
+                u_ub=u_ub_tilde,
+                x_ref_seq=x_ref_seq_err,
+                D=None,
+                c_lb=None,
+                c_ub=None,
+                terminal_G=terminal_G,
+                terminal_g=terminal_g,
+                soften_state_constraints=soft_state,
+                slack_weight_linear=slack_lin,
+                slack_weight_quadratic=slack_quad,
+            )
+
+            wide = 1e6 * np.ones(self.dim_x)
+            _, u_wide = solve_condensed_mpc(
+                x0=x0_err,
+                A=self.Ad,
+                B=self.Bd,
+                Q=self.Q,
+                R=self.R,
+                P=self.P,
+                N=self.N,
+                u_lb=-wide,
+                u_ub=wide,
+                x_ref_seq=x_ref_seq_err,
+                D=None,
+                c_lb=None,
+                c_ub=None,
+                terminal_G=terminal_G,
+                terminal_g=terminal_g,
+                soften_state_constraints=soft_state,
+                slack_weight_linear=slack_lin,
+                slack_weight_quadratic=slack_quad,
+            )
+
+            if u_no_acoustic is not None:
+                print("Warning: QP infeasible with acoustic constraints; consider relaxing null_epsilon or moving keep-out point.")
+            elif u_wide is not None:
+                print("Warning: QP infeasible with provided msr_bounds; check units/scaling of external MSR limits.")
+            else:
+                print("Warning: QP infeasible even with relaxed bounds; check model/terminal constraints conditioning.")
+
+            return x_ref0.copy()
+
+        # Convert first error-state input back to absolute command.
+        return u_bar_err[0, :] + x_ref0
 
 class KalmanFilter:
-    def __init__(self, Ad, Bd, Cd, Q_kf, R_kf, x0_hat):
-        self.Ad = Ad
-        self.Bd = Bd
-        self.Cd = Cd
-        self.Q = Q_kf  # Process noise covariance
-        self.R = R_kf  # Measurement noise covariance
-        
-        self.x_hat = x0_hat
-        self.P = np.eye(Ad.shape[0])
+    """Constant-velocity Kalman filter for 2D target position estimation."""
 
-    def step(self, u, y_meas):
-        # 1. Predict (A priori)
-        x_pred = self.Ad @ self.x_hat + self.Bd @ u
-        P_pred = self.Ad @ self.P @ self.Ad.T + self.Q
-        
-        # 2. Update (A posteriori)
-        y_pred = self.Cd @ x_pred
-        innovation = y_meas - y_pred
-        
-        S = self.Cd @ P_pred @ self.Cd.T + self.R
-        K = P_pred @ self.Cd.T @ np.linalg.inv(S)
-        
-        self.x_hat = x_pred + K @ innovation
-        self.P = (np.eye(self.Ad.shape[0]) - K @ self.Cd) @ P_pred
-        
+    def __init__(
+        self,
+        dt,
+        process_var=1e-2,
+        meas_var=2e-3,
+        x0_hat=None,
+        P0=None,
+    ):
+        self.dt = float(dt)
+
+        # State: [px, vx, py, vy]
+        self.Ad = np.array(
+            [
+                [1.0, self.dt, 0.0, 0.0],
+                [0.0, 1.0, 0.0, 0.0],
+                [0.0, 0.0, 1.0, self.dt],
+                [0.0, 0.0, 0.0, 1.0],
+            ]
+        )
+        self.Cd = np.array(
+            [
+                [1.0, 0.0, 0.0, 0.0],
+                [0.0, 0.0, 1.0, 0.0],
+            ]
+        )
+
+        q = float(process_var)
+        r = float(meas_var)
+        self.Q = q * np.eye(4)
+        self.R = r * np.eye(2)
+
+        if x0_hat is None:
+            self.x_hat = np.zeros(4)
+        else:
+            self.x_hat = np.asarray(x0_hat, dtype=float).reshape(4)
+
+        if P0 is None:
+            self.P = np.eye(4)
+        else:
+            self.P = np.asarray(P0, dtype=float)
+
+    def predict(self):
+        self.x_hat = self.Ad @ self.x_hat
+        self.P = self.Ad @ self.P @ self.Ad.T + self.Q
         return self.x_hat
+
+    def update(self, y_meas):
+        y_meas = np.asarray(y_meas, dtype=float).reshape(2)
+
+        innovation = y_meas - (self.Cd @ self.x_hat)
+        S = self.Cd @ self.P @ self.Cd.T + self.R
+        K = self.P @ self.Cd.T @ np.linalg.inv(S)
+
+        self.x_hat = self.x_hat + K @ innovation
+        self.P = (np.eye(4) - K @ self.Cd) @ self.P
+        return self.x_hat
+
+    def step(self, y_meas):
+        self.predict()
+        return self.update(y_meas)
+
+    def get_position(self):
+        return np.array([self.x_hat[0], self.x_hat[2]])
+        return np.array([self.x_hat[0], self.x_hat[2]])
+        return np.array([self.x_hat[0], self.x_hat[2]])

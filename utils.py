@@ -1,22 +1,17 @@
 import numpy as np
 
 
-def compute_acoustic_field(current_state, ula_x, ula_y, k, R):
+def compute_acoustic_field(phase_state, wavelength, R):
+    """Compute pressure magnitude from a beamformer phase-state vector.
+
+    This matches phase-based models where each array element has a direct phase
+    state (for example `model.x` in LTI beamforming scripts).
     """
-    Compute complex acoustic pressure field.
-    Returns: pressure_magnitude
-    """
-
-    focal_pos = np.array([current_state[0], current_state[2]])
-    focal_distances = np.sqrt((focal_pos[0] - ula_x) ** 2 + (focal_pos[1] - ula_y) ** 2)
-
-    phase_shifts = -k * focal_distances
-    phase_matrix = phase_shifts[:, np.newaxis, np.newaxis]
-
-    complex_pressure = np.sum((1 / R) * np.exp(1j * (k * R + phase_matrix)), axis=0)
-    pressure_magnitude = np.abs(complex_pressure)
-
-    return pressure_magnitude
+    phase_state = np.asarray(phase_state, dtype=float).reshape(-1)
+    k = 2.0 * np.pi / float(wavelength)
+    phase_matrix = phase_state[:, np.newaxis, np.newaxis]
+    complex_pressure = np.sum((1.0 / R) * np.exp(1j * (k * R + phase_matrix)), axis=0)
+    return np.abs(complex_pressure)
 
 
 def compute_target_pressure(pressure_magnitude, target_pos, grid_x, grid_y):
@@ -47,7 +42,7 @@ def compute_psll(pressure_magnitude, X, Y):
     return psll
 
 
-class TrajectoryGenerator:
+class Trajectorygenerator:
     """Utility class to generate target trajectories for testing."""
 
     def __init__(self, initpos, t_vec):
@@ -74,7 +69,7 @@ class TrajectoryGenerator:
         y_interp = np.interp(sample_dist, cumulative, points[:, 1])
         return np.column_stack((x_interp, y_interp))
 
-    def generate_linear(self, speed_mps=0.1, direction=(1.0, 0.0), scale=1.0):
+    def gen_linear(self, speed_mps=0.1, direction=(1.0, 0.0), scale=1.0):
         """Generate straight-line trajectory at constant physical speed."""
         elapsed = self._elapsed_time()
 
@@ -94,7 +89,7 @@ class TrajectoryGenerator:
         y = base[1] + displacement[:, 1]
         return np.column_stack((x, y))
 
-    def generate_circular(
+    def gen_circular(
         self,
         speed_mps=0.1,
         radius=0.5,
@@ -118,7 +113,7 @@ class TrajectoryGenerator:
         y = base[1] + radius_eff * np.sin(theta)
         return np.column_stack((x, y))
 
-    def generate_figure_eight(self, speed_mps=0.1, radius=0.5, scale=1.0):
+    def gen_figure_eight(self, speed_mps=0.1, radius=0.5, scale=1.0):
         """Generate figure-eight trajectory with arc-length speed control."""
         speed_mps = float(speed_mps)
         radius = float(radius)
@@ -136,7 +131,7 @@ class TrajectoryGenerator:
         )
         return self._resample_polyline(points, speed_mps=speed_mps)
 
-    def generate_mpc_text_trajectory(self, speed_mps=0.1, scale=1.0):
+    def gen_mpc_text_trajectory(self, speed_mps=0.1, scale=1.0):
         """Generate a continuous trajectory spelling 'MPC'."""
 
         speed_mps = float(speed_mps)

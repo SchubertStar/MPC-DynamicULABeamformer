@@ -32,7 +32,7 @@ ula_y = np.zeros_like(ula_x)
 Kp, Ki, Kd = 8.0, 0.5, 3.0
 
 # Model and Controller Initialization
-model = ULAModeld(dt)
+model = TrackingModeld(dt)
 controller = PIDController(msr, Kp, Ki, Kd, dt)
 
 # Dynamic Target Trajectory (Figure-8 pattern)

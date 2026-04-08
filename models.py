@@ -1,55 +1,57 @@
 import numpy as np
 
+class ULAModel:
+    """Discrete-time linear hardware model for array phase shifters with near-field mapping."""
 
-class ULAModelc:
-    """Represents the 2D target tracking dynamics."""
-
-    def __init__(self, dt):
-
+    def __init__(self, ula_x, ula_y, tau, dt, wavelength):
+        self.ula_x = np.array(ula_x, dtype=float)
+        self.ula_y = np.array(ula_y, dtype=float)
+        self.N = len(ula_x) 
+        self.tau = tau
         self.dt = dt
-        # State: [px, vx, py, vy]^T
-        self.x = np.array([0.0, 0.0, 1.0, 0.0])
+        self.wavelength = wavelength
 
-        # Continuous-time system matrices
-        self.Ac = np.array([[0, 1, 0, 0], [0, 0, 0, 0], [0, 0, 0, 1], [0, 0, 0, 0]])
+        # Exact ZOH Discretization of the first-order hardware lag
+        # State x: Actual phases. Input u: Commanded phases
+        self.Ad = np.exp(-self.dt / self.tau) * np.eye(self.N)
+        self.Bd = (1 - np.exp(-self.dt / self.tau)) * np.eye(self.N)
 
-        self.Bc = np.array([[0, 0], [1, 0], [0, 0], [0, 1]])
+        # State: [\phi_1, ..., \phi_N]^T (The actual physical phase of each element)
+        self.x = np.zeros(self.N)
 
     def update(self, u):
-        """Update state with control input u."""
-        dx = self.Ac @ self.x + self.Bc @ u
-        self.x += dx * self.dt
-        return self.x
-
-    def get_position(self):
-        return np.array([self.x[0], self.x[2]])
-
-
-class ULAModeld:
-    """Represents the discrete-time 2D target tracking dynamics using exact ZOH."""
-
-    def __init__(self, dt):
-        self.dt = dt
-        # State: [px, vx, py, vy]^T
-        self.x = np.array([0.0, 0.0, 1.0, 0.0])
-
-        # Exact Discrete-time State Transition Matrix (A_d)
-        self.Ad = np.array([[1, dt, 0, 0], [0, 1, 0, 0], [0, 0, 1, dt], [0, 0, 0, 1]])
-
-        # Exact Discrete-time Input Matrix (B_d)
-        self.Bd = np.array([[0.5 * dt**2, 0], [dt, 0], [0, 0.5 * dt**2], [0, dt]])
-
-    def update(self, u):
-        """Update state using exact discrete difference equation: x(k+1) = Ad*x(k) + Bd*u(k)"""
+        """
+        Updates the hardware phases given the commanded phase inputs.
+        x(k+1) = Ad * x(k) + Bd * u(k)
+        """
         self.x = self.Ad @ self.x + self.Bd @ u
         return self.x
 
-    def get_position(self):
-        return np.array([self.x[0], self.x[2]])
+    def compute_nearfield_reference(self, px, py):
+        """
+        The Bridge: Converts a 2D Cartesian target position into the 1D phase reference vector.
+        Uses exact spherical wave (near-field) Euclidean distances.
+        """
+        # 1. Calculate exact Euclidean distance from target to each element
+        distances = np.sqrt((px - self.ula_x)**2 + (py - self.ula_y)**2)
+        
+        # 2. Convert distance to phase shift: phi = -(2 * pi / lambda) * d
+        ideal_phases = - (2 * np.pi / self.wavelength) * distances
+        
+        # 3. Normalize phases (Anchor the center element to 0 rad)
+        # This prevents the absolute phase values from winding up to infinity 
+        # as the target moves further away.
+        center_idx = self.N // 2
+        normalized_phases = ideal_phases - ideal_phases[center_idx]
+        
+        return normalized_phases
 
-# Possible Extension: Add a more complex nonlinear model that incorporates acoustic field effects directly 
-# into the state dynamics, allowing for more accurate MPC predictions at the cost of increased computational complexity.
-class ULAModelAL:
+# Possible Extension: Model embeds the spatial coordinates ($p_x, p_y$) directly into the state vector and attempts 
+# to linearize the highly non-linear spatial domain using a Jacobian pseudo-inverse ($J = dp / d\phi$). Enables, the
+# non-linear dynamics of the acoustic field to be approximated as a linear time-varying system along the reference 
+# trajectory, allowing for LTV MPC to be applied.
+
+class ULAModelLTV:
     """Discrete-time linearized acoustic model mapping element phase shifts to focal position."""
 
     def __init__(self, ula_x, ula_y, k, eq_pos=[0.0, 1.0]):
