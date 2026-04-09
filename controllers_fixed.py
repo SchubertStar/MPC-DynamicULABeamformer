@@ -7,14 +7,6 @@ from utilsMPC import *
 class PIDController:
     """PID controller for target tracking with derivative low-pass filter."""
 
-    def __init__(self, max_slew_rate, Kp, Ki, Kd, dt=None, deriv_filter_alpha=None):
-        self.max_slew_rate = max_slew_rate
-        self.Kp = Kp
-        self.Ki = Ki
-        self.Kd = Kd
-        self.integral_err = np.zeros(2)
-        self.prev_err = np.zeros(2)
-        self.dt = dt
 
         # Derivative low-pass filter parameter
         # deriv_filter_alpha in [0, 1]: higher values = more responsive (less filtering)
@@ -22,12 +14,6 @@ class PIDController:
         self.deriv_filter_alpha = deriv_filter_alpha
         self.derivative_err_filt = np.zeros(2)
 
-    def set_dt(self, dt):
-        self.dt = dt
-
-    def set_deriv_filter_alpha(self, alpha):
-        """Set the derivative low-pass filter coefficient."""
-        self.deriv_filter_alpha = alpha
 
     def compute(self, target_pos, current_pos):
         """Compute control input."""
@@ -75,10 +61,9 @@ class MPCController:
 
         self.Q = Q
         self.R = R
-
         # Compute terminal cost P via Discrete Algebraic Riccati Equation (DARE)
         # Guarantees nominal stability for the unconstrained infinite-horizon problem
-        self.P = la.solve_discrete_are(self.Ad, self.Bd, self.Q, self.R)
+        self.P = solve_discrete_are(self.Ad, self.Bd, self.Q, self.R)
 
         # Input Constraints (Slew Rate / Acceleration limit)
         self.u_lb = -np.ones(2) * u_max

@@ -39,7 +39,7 @@ wavelength = c / frequency
 
 # Trajectory generation parameters
 speed = 0.1 # Meters per second
-initpos = np.array([2.0, 2.0])  # Initial target position
+initpos = np.array([1.0, 2.0])  # Initial target position
 
 # PID controller tuning
 Kp, Ki, Kd = 8.0, 0.5, 3.0
@@ -54,10 +54,8 @@ kf_meas_var = 0.03
 grid_res = 120
 grid_x = np.linspace(-2.5, 2.5, grid_res)
 grid_y = np.linspace(0.0, 5.0, grid_res)
-keepout_center = np.array([0.25, 1.20], dtype=float)
-keepout_radius = 0.20
-keepout_energy_threshold = 10.0
-null_epsilon = 5e-2
+keepout_center = np.array([1.50, 2.50], dtype=float)
+keepout_radius = 0.2
 
 # %% Build model and simulation vectors
 ula_x = np.linspace(
@@ -77,8 +75,8 @@ controller = PIDController(msr, Kp, Ki, Kd, dt, derivative_alpha)
 # Trajectory Generation: 
 traj_gen = Trajectorygenerator(initpos, t_vec)
 
-traj = traj_gen.gen_linear(speed_mps=0.2, direction=[-1, 0])
-# traj = traj_gen.gen_circular(speed_mps=1, radius=1)
+# traj = traj_gen.gen_linear(speed_mps=0.2, direction=[-1, 0])
+traj = traj_gen.gen_circular(speed_mps=1.5, radius=1)
 # traj = traj_gen.gen_figure_eight(speed_mps=0.5, radius=2.0)
 # traj = traj_gen.gen_mpc_text_trajectory(speed_mps=speed, scale=1.34)
 
@@ -92,7 +90,6 @@ traj = traj_gen.add_random_sidequest(traj,
                                      max_deviation=0.05,
                                      seed=None)
 # traj = traj_gen.add_randomness(traj, noise_std=0.01)
-
 target_steps = traj.shape[0]
 t_target = np.linspace(t_vec[0], t_vec[-1], target_steps)
 
@@ -112,6 +109,7 @@ num_frames = len(t_vec)
 pressure_history = np.zeros((num_frames, grid_res, grid_res), dtype=float)
 target_history = np.zeros((num_frames, 2), dtype=float)
 focal_peak_history = np.zeros((num_frames, 2), dtype=float)
+keepout_energy_history = np.zeros(num_frames, dtype=float)
 
 
 # Observer (Kalman Filter)
@@ -202,7 +200,7 @@ ax.legend(loc="upper left")
 
 def initani1():
     heatmap.set_array(pressure_history[0].ravel())
-    target_scatter.set_data([target_history[0, 0]], [target_history[0, 1]]))
+    target_scatter.set_data([target_history[0, 0]], [target_history[0, 1]])
     time_text.set_text(f"t = {t_vec[0]:.2f} s")
     return heatmap, target_scatter, time_text
 

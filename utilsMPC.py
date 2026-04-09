@@ -350,12 +350,13 @@ def gen_acoustic_null_state_constraint(x_ref, px_int, py_int, ula_x, ula_y, wave
     D[1, :] = -C  
     
     # 5. Calculate the nominal constants for the Taylor series
-    c_real = np.sum(C + x_ref * S)
-    c_imag = np.sum(S - x_ref * C)
+    c_real = np.sum(C - x_ref * S)
+    c_imag = np.sum(S + x_ref * C)
     
-    # 6. Apply manual energy threshold to create the feasible bounding box
-    c_ub = np.array([c_real + epsilon_thresh, c_imag + epsilon_thresh])
-    c_lb = np.array([c_real - epsilon_thresh, c_imag - epsilon_thresh])
+    # 6. Enforce the linearized complex pressure around zero:
+    #    -epsilon <= D x + c <= +epsilon  ->  c_lb <= D x <= c_ub
+    c_ub = np.array([epsilon_thresh - c_real, epsilon_thresh - c_imag])
+    c_lb = np.array([-epsilon_thresh - c_real, -epsilon_thresh - c_imag])
     
     return D, c_lb, c_ub
 

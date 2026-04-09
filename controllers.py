@@ -7,17 +7,16 @@ from utilsMPC import *
 class PIDController:
     """PID controller for phase-vector regulation with derivative low-pass filtering."""
 
-    def __init__(self, max_slew_rate, Kp, Ki, Kd, dt, deriv_filter_alpha=None):
-        self.max_slew_rate = float(max_slew_rate)
-        self.Kp = float(Kp)
-        self.Ki = float(Ki)
-        self.Kd = float(Kd)
-        self.dt = float(dt)
+    def __init__(self, max_slew_rate, Kp, Ki, Kd, dt=None, deriv_filter_alpha=None):
+        self.max_slew_rate = max_slew_rate
+        self.Kp = Kp
+        self.Ki = Ki
+        self.Kd = Kd
+        self.integral_err = np.zeros(2)
+        self.prev_err = np.zeros(2)
+        self.dt = dt
         self.deriv_filter_alpha = deriv_filter_alpha
-
-        self.integral_err = None
-        self.prev_err = None
-        self.derivative_err_filt = None
+        self.derivative_err_filt = np.zeros(2)
 
     def _ensure_state_shape(self, error):
         if self.integral_err is None or self.integral_err.shape != error.shape:
@@ -164,9 +163,7 @@ class MPCController:
 
         # Input constraints from shifted MSR bounds.
         if msr_bounds is None:
-            raise ValueError(
-                "msr_bounds must be provided as (u_lb_tilde, u_ub_tilde)."
-            )
+            raise ValueError("msr_bounds must be provided as (u_lb_tilde, u_ub_tilde).")
 
         u_lb_tilde, u_ub_tilde = msr_bounds
         u_lb_tilde = np.asarray(u_lb_tilde, dtype=float).reshape(self.dim_x)
@@ -291,16 +288,23 @@ class MPCController:
             )
 
             if u_no_acoustic is not None:
-                print("Warning: QP infeasible with acoustic constraints; consider relaxing null_epsilon or moving keep-out point.")
+                print(
+                    "Warning: QP infeasible with acoustic constraints; consider relaxing null_epsilon or moving keep-out point."
+                )
             elif u_wide is not None:
-                print("Warning: QP infeasible with provided msr_bounds; check units/scaling of external MSR limits.")
+                print(
+                    "Warning: QP infeasible with provided msr_bounds; check units/scaling of external MSR limits."
+                )
             else:
-                print("Warning: QP infeasible even with relaxed bounds; check model/terminal constraints conditioning.")
+                print(
+                    "Warning: QP infeasible even with relaxed bounds; check model/terminal constraints conditioning."
+                )
 
             return x_ref0.copy()
 
         # Convert first error-state input back to absolute command.
-        return u_bar_err[0, :] + x_ref0
+        return u_bar_err[0, :] + x_ref0.copy()
+
 
 class KalmanFilter:
     """Constant-velocity Kalman filter for 2D target position estimation."""
@@ -367,6 +371,4 @@ class KalmanFilter:
         return self.update(y_meas)
 
     def get_position(self):
-        return np.array([self.x_hat[0], self.x_hat[2]])
-        return np.array([self.x_hat[0], self.x_hat[2]])
         return np.array([self.x_hat[0], self.x_hat[2]])
